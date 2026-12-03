@@ -33,6 +33,11 @@ const (
 // An empty list means the page layout changed. It does not mean all is well.
 var ErrNoServices = errors.New("frbstatus: no services found on the status page")
 
+// Service is one row of the status table.
+//
+// DetailURL is the page with the latest message for the service. It is the
+// public status page when the service has no message page. OutletURL is the
+// outage page when an alert names the service, and DetailURL otherwise.
 type Service struct {
 	Name      string
 	Status    string
@@ -40,6 +45,7 @@ type Service struct {
 	OutletURL string
 }
 
+// StatusClient reads the Federal Reserve service status pages.
 type StatusClient struct {
 	client  *http.Client
 	baseURL string
@@ -64,6 +70,8 @@ func WithHTTPClient(client *http.Client) Option {
 	}
 }
 
+// NewClient returns a StatusClient that reads from DefaultBaseURL with a 30
+// second timeout. Use the options to change this.
 func NewClient(opts ...Option) *StatusClient {
 	jar, _ := cookiejar.New(nil)
 	c := &StatusClient{
@@ -144,6 +152,8 @@ func readBody(body io.Reader) ([]byte, error) {
 	return data, nil
 }
 
+// ParseStatusPage returns the services in the tables of a status page. It
+// returns no services when the page has no service table.
 func ParseStatusPage(htmlContent []byte) []Service {
 	doc, _ := html.Parse(strings.NewReader(string(htmlContent)))
 
@@ -314,6 +324,8 @@ func ParseMessageDetail(htmlContent []byte) string {
 	return strings.Join(lines, "\n")
 }
 
+// ParseOutageDetail returns the update times and text of an outage page. Each
+// item is on its own line.
 func ParseOutageDetail(htmlContent []byte) string {
 	doc, _ := html.Parse(strings.NewReader(string(htmlContent)))
 
@@ -367,6 +379,7 @@ func IsUnhealthy(status string) bool {
 	return strings.HasPrefix(status, "Service Issue") || strings.HasPrefix(status, "Service Disruption")
 }
 
+// ExtractOutageID returns the oId value of an outage URL, or "" if it has none.
 func ExtractOutageID(url string) string {
 	parts := strings.Split(url, "oId=")
 	if len(parts) == 2 {
@@ -375,6 +388,8 @@ func ExtractOutageID(url string) string {
 	return ""
 }
 
+// ParseAlerts returns the alerts in the Alert section of a status page. Each
+// alert has the name of a service and the ID of its outage page.
 func ParseAlerts(htmlContent []byte) []Alert {
 	doc, _ := html.Parse(strings.NewReader(string(htmlContent)))
 
@@ -427,37 +442,35 @@ func parseAlertSection(h2 *html.Node) Alert {
 	return alert
 }
 
+// alertServices are the service names that an alert can name, as they appear
+// in the status table. The more specific names are first.
+var alertServices = []string{
+	"FedLine Advantage",
+	"FedLine Command",
+	"FedLine Direct",
+	"FedLine Web",
+	"FedMail",
+	"FedACH",
+	"Fedwire Funds",
+	"Fedwire Securities",
+	"FedNow",
+	"FedCash",
+	"Account Services",
+	"Check 21",
+	"Check Adjustments",
+	"Central Bank",
+	"National Settlement",
+}
+
+// serviceMarks removes the trademark signs that follow product names.
+var serviceMarks = strings.NewReplacer("®", "", "™", "", "\u00a0", " ")
+
 func extractServiceFromAlert(p *html.Node) string {
-	text := extractText(p)
-	if strings.Contains(text, "FedACH") {
-		return "FedACH"
-	}
-	if strings.Contains(text, "Fedwire Funds") {
-		return "Fedwire Funds"
-	}
-	if strings.Contains(text, "Fedwire Securities") {
-		return "Fedwire Securities"
-	}
-	if strings.Contains(text, "FedNow") {
-		return "FedNow"
-	}
-	if strings.Contains(text, "FedCash") {
-		return "FedCash"
-	}
-	if strings.Contains(text, "Account Services") {
-		return "Account Services"
-	}
-	if strings.Contains(text, "Check 21") {
-		return "Check 21"
-	}
-	if strings.Contains(text, "Check Adjustments") {
-		return "Check Adjustments"
-	}
-	if strings.Contains(text, "Central Bank") {
-		return "Central Bank"
-	}
-	if strings.Contains(text, "National Settlement") {
-		return "National Settlement"
+	text := strings.Join(strings.Fields(serviceMarks.Replace(extractText(p))), " ")
+	for _, name := range alertServices {
+		if strings.Contains(text, name) {
+			return name
+		}
 	}
 	return ""
 }
@@ -471,6 +484,7 @@ func extractOutageIDFromOnClick(onclick string) string {
 	return ""
 }
 
+// Alert is an alert from a status page.
 type Alert struct {
 	ServiceName string
 	OutageID    string
