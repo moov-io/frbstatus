@@ -293,3 +293,22 @@ func TestClient__Fetch(t *testing.T) {
 		}
 	})
 }
+
+func TestResolveLink(t *testing.T) {
+	tests := map[string]string{
+		"/app/status/message.do?sId=4":       "https://app.frbservices.org/app/status/message.do?sId=4",
+		"app/status/message.do?serviceId=1":  "https://app.frbservices.org/app/status/message.do?serviceId=1",
+		"https://example.com/status":         "https://example.com/status",
+		"":                                   "",
+		"#":                                  "",
+		"javascript:alert(1)":                "",
+		"JavaScript:alert(1)":                "",
+		"data:text/html;base64,PHNjcmlwdD4=": "",
+		"vbscript:msgbox(1)":                 "",
+	}
+	for raw, want := range tests {
+		if got := resolveLink(raw); got != want {
+			t.Errorf("resolveLink(%q) = %q, want %q", raw, got, want)
+		}
+	}
+}

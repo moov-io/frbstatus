@@ -264,14 +264,16 @@ func linkFromAnchor(a *html.Node) string {
 	return resolveLink(attrValue(a, "href"))
 }
 
+// resolveLink returns the full URL for a link on the status page. It returns
+// "" for an empty link, a fragment link, and any link that is not http or https.
 func resolveLink(raw string) string {
 	raw = strings.TrimSpace(raw)
-	if raw == "" || strings.HasPrefix(raw, "#") || strings.HasPrefix(strings.ToLower(raw), "javascript:") {
+	if raw == "" || strings.HasPrefix(raw, "#") {
 		return ""
 	}
 	base, _ := url.Parse(DefaultBaseURL + "/")
 	ref, err := base.Parse(raw)
-	if err != nil {
+	if err != nil || (ref.Scheme != "http" && ref.Scheme != "https") {
 		return ""
 	}
 	return ref.String()
