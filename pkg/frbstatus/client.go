@@ -1,16 +1,37 @@
 package frbstatus
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/cookiejar"
+	"net/url"
+	"regexp"
 	"strings"
+	"time"
 
 	"golang.org/x/net/html"
 )
 
-const baseURL = "https://www.frbservices.org"
+const (
+	// DefaultBaseURL is the host that serves the Federal Reserve service status
+	// application. The public page https://www.frbservices.org/service-status/
+	// only embeds this application in an iframe, so the data is read from here.
+	DefaultBaseURL = "https://app.frbservices.org"
+
+	// PublicStatusURL is the page people open in a browser.
+	PublicStatusURL = "https://www.frbservices.org/service-status/"
+
+	statusPath = "/app/status/serviceStatus.do"
+
+	defaultTimeout = 30 * time.Second
+	maxBodySize    = 16 << 20
+)
+
+// ErrNoServices is returned by callers when a status page has no service rows.
+// An empty list means the page layout changed. It does not mean all is well.
+var ErrNoServices = errors.New("frbstatus: no services found on the status page")
 
 type Service struct {
 	Name      string
@@ -20,41 +41,107 @@ type Service struct {
 }
 
 type StatusClient struct {
-	client *http.Client
+	client  *http.Client
+	baseURL string
 }
 
-func NewClient() *StatusClient {
+// Option changes how a StatusClient is built.
+type Option func(*StatusClient)
+
+// WithBaseURL sets the host the client reads from. It is mostly used in tests.
+func WithBaseURL(baseURL string) Option {
+	return func(c *StatusClient) {
+		c.baseURL = strings.TrimRight(baseURL, "/")
+	}
+}
+
+// WithHTTPClient sets the HTTP client used for requests.
+func WithHTTPClient(client *http.Client) Option {
+	return func(c *StatusClient) {
+		if client != nil {
+			c.client = client
+		}
+	}
+}
+
+func NewClient(opts ...Option) *StatusClient {
 	jar, _ := cookiejar.New(nil)
-	return &StatusClient{
+	c := &StatusClient{
 		client: &http.Client{
-			Jar: jar,
+			Jar:     jar,
+			Timeout: defaultTimeout,
 		},
+		baseURL: DefaultBaseURL,
 	}
+	for _, opt := range opts {
+		opt(c)
+	}
+	return c
 }
 
+// FetchStatusPage returns the HTML of the service status page.
+// It returns an error for a non-2xx response and for a redirect to another host.
 func (c *StatusClient) FetchStatusPage() ([]byte, error) {
-	resp, err := c.client.Get(baseURL + "/app/status/serviceStatus.do")
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-
-	return readBody(resp.Body)
+	return c.get(c.baseURL + statusPath)
 }
 
+// FetchOutageDetail returns the HTML of the outage page for an outage ID.
 func (c *StatusClient) FetchOutageDetail(outageID string) ([]byte, error) {
-	url := fmt.Sprintf("%s/app/status/outage.do?oId=%s", baseURL, outageID)
-	resp, err := c.client.Get(url)
+	return c.get(c.OutageURL(outageID))
+}
+
+// FetchMessageDetail returns the HTML of a service message page. The URL
+// must be on the same host as the client, such as a Service.DetailURL.
+func (c *StatusClient) FetchMessageDetail(messageURL string) ([]byte, error) {
+	if !c.sameHost(messageURL) {
+		return nil, fmt.Errorf("refusing to fetch %q: not on %s", messageURL, c.baseURL)
+	}
+	return c.get(messageURL)
+}
+
+// OutageURL returns the full URL of the outage page for an outage ID.
+func (c *StatusClient) OutageURL(outageID string) string {
+	return fmt.Sprintf("%s/app/status/outage.do?oId=%s", c.baseURL, url.QueryEscape(outageID))
+}
+
+func (c *StatusClient) sameHost(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return false
+	}
+	base, err := url.Parse(c.baseURL)
+	if err != nil {
+		return false
+	}
+	return u.Host == base.Host
+}
+
+func (c *StatusClient) get(target string) ([]byte, error) {
+	resp, err := c.client.Get(target)
 	if err != nil {
 		return nil, err
 	}
 	defer resp.Body.Close()
+
+	if resp.Request != nil && resp.Request.URL != nil && !c.sameHost(resp.Request.URL.String()) {
+		return nil, fmt.Errorf("unexpected redirect: %s went to %s", target, resp.Request.URL)
+	}
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		return nil, fmt.Errorf("unexpected response from %s: %s", target, resp.Status)
+	}
 
 	return readBody(resp.Body)
 }
 
 func readBody(body io.Reader) ([]byte, error) {
-	return io.ReadAll(body)
+	data, err := io.ReadAll(io.LimitReader(body, maxBodySize+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > maxBodySize {
+		return nil, fmt.Errorf("response is larger than %d bytes", maxBodySize)
+	}
+	return data, nil
 }
 
 func ParseStatusPage(htmlContent []byte) []Service {
@@ -63,7 +150,6 @@ func ParseStatusPage(htmlContent []byte) []Service {
 	var services []Service
 
 	var inServiceTable bool
-	var currentService *Service
 
 	var f func(*html.Node)
 	f = func(n *html.Node) {
@@ -71,13 +157,10 @@ func ParseStatusPage(htmlContent []byte) []Service {
 			inServiceTable = isServiceTable(n)
 		}
 
-		if inServiceTable {
-			if n.Type == html.ElementNode && n.Data == "tr" {
-				if currentService != nil && currentService.Name != "" && currentService.Status != "" {
-					services = append(services, *currentService)
-				}
-				cs := parseServiceTr(n)
-				currentService = &cs
+		if inServiceTable && n.Type == html.ElementNode && n.Data == "tr" {
+			svc := parseServiceTr(n)
+			if svc.Name != "" && svc.Status != "" {
+				services = append(services, svc)
 			}
 		}
 
@@ -87,10 +170,6 @@ func ParseStatusPage(htmlContent []byte) []Service {
 	}
 
 	f(doc)
-
-	if currentService != nil && currentService.Name != "" && currentService.Status != "" {
-		services = append(services, *currentService)
-	}
 
 	return services
 }
@@ -120,59 +199,119 @@ func parseServiceTr(trNode *html.Node) Service {
 
 	tds := 0
 	for c := trNode.FirstChild; c != nil; c = c.NextSibling {
-		if c.Type == html.ElementNode && c.Data == "td" {
-			tds++
-			if tds == 1 {
-				service.Name = extractText(c)
+		if c.Type != html.ElementNode || c.Data != "td" {
+			continue
+		}
+		tds++
+		if tds == 1 {
+			service.Name = extractText(c)
+		}
+		if tds >= 2 && service.Status == "" {
+			if img := findElement(c, "img"); img != nil {
+				service.Status = attrValue(img, "alt")
 			}
-			if tds >= 2 {
-				for img := c.FirstChild; img != nil; img = img.NextSibling {
-					if img.Type == html.ElementNode && img.Data == "img" {
-						for _, attr := range img.Attr {
-							if attr.Key == "alt" {
-								service.Status = attr.Val
-							}
-						}
-					}
-					if img.Type == html.ElementNode && img.Data == "a" {
-						for _, attr := range img.Attr {
-							if attr.Key == "onclick" {
-								// Extract URL from onclick like location.href='app/status/message.do?serviceId=1' or window.open('...')
-								var url string
-								if strings.Contains(attr.Val, "location.href=") {
-									start := strings.Index(attr.Val, "'") + 1
-									end := strings.LastIndex(attr.Val, "'")
-									if start > 0 && end > start {
-										url = attr.Val[start:end]
-									}
-								} else if strings.Contains(attr.Val, "window.open(") {
-									start := strings.Index(attr.Val, "'") + 1
-									end := strings.LastIndex(attr.Val, "'")
-									if start > 0 && end > start {
-										url = attr.Val[start:end]
-									}
-								}
-								if url != "" {
-									service.DetailURL = baseURL + url
-									service.OutletURL = service.DetailURL
-								}
-							} else if attr.Key == "href" {
-								service.DetailURL = baseURL + attr.Val
-								service.OutletURL = service.DetailURL
-							}
-						}
-					}
-				}
+		}
+		// The link to the service message is in the name cell on the current
+		// page. Older pages had it in the status cell.
+		if service.DetailURL == "" {
+			if a := findElement(c, "a"); a != nil {
+				service.DetailURL = linkFromAnchor(a)
 			}
 		}
 	}
 
 	if service.DetailURL == "" {
-		service.DetailURL = baseURL + "/app/status/serviceStatus.do"
-		service.OutletURL = service.DetailURL
+		service.DetailURL = PublicStatusURL
 	}
+	service.OutletURL = service.DetailURL
 
 	return service
+}
+
+func findElement(n *html.Node, tag string) *html.Node {
+	for c := n.FirstChild; c != nil; c = c.NextSibling {
+		if c.Type == html.ElementNode && c.Data == tag {
+			return c
+		}
+		if found := findElement(c, tag); found != nil {
+			return found
+		}
+	}
+	return nil
+}
+
+func attrValue(n *html.Node, key string) string {
+	for _, attr := range n.Attr {
+		if attr.Key == key {
+			return attr.Val
+		}
+	}
+	return ""
+}
+
+var quotedValue = regexp.MustCompile(`['"]([^'"]+)['"]`)
+
+// linkFromAnchor returns the full URL an anchor opens. It reads the onclick
+// handler first (location.href or window.open) and then href.
+func linkFromAnchor(a *html.Node) string {
+	if onclick := attrValue(a, "onclick"); strings.Contains(onclick, "location.href=") || strings.Contains(onclick, "window.open(") {
+		if m := quotedValue.FindStringSubmatch(onclick); m != nil {
+			if link := resolveLink(m[1]); link != "" {
+				return link
+			}
+		}
+	}
+	return resolveLink(attrValue(a, "href"))
+}
+
+// resolveLink returns the full URL for a link on the status page. It returns
+// "" for an empty link, a fragment link, and any link that is not http or https.
+func resolveLink(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || strings.HasPrefix(raw, "#") {
+		return ""
+	}
+	base, _ := url.Parse(DefaultBaseURL + "/")
+	ref, err := base.Parse(raw)
+	if err != nil || (ref.Scheme != "http" && ref.Scheme != "https") {
+		return ""
+	}
+	return ref.String()
+}
+
+// ParseMessageDetail returns the update time and the text from a service
+// message page (message.do). Each item is on its own line.
+func ParseMessageDetail(htmlContent []byte) string {
+	doc, _ := html.Parse(strings.NewReader(string(htmlContent)))
+
+	var lines []string
+	first := true
+
+	var f func(*html.Node)
+	f = func(n *html.Node) {
+		if n.Type == html.ElementNode && n.Data == "p" {
+			// The first paragraph has the service name and status icon.
+			if first {
+				first = false
+				return
+			}
+			text := strings.Join(strings.Fields(extractText(n)), " ")
+			if after, ok := strings.CutPrefix(text, "Last Updated:"); ok {
+				text = "Last Updated: " + strings.TrimSpace(after)
+			}
+			if text != "" {
+				lines = append(lines, text)
+			}
+			return
+		}
+		for c := n.FirstChild; c != nil; c = c.NextSibling {
+			f(c)
+		}
+	}
+
+	f(doc)
+
+	return strings.Join(lines, "\n")
 }
 
 func ParseOutageDetail(htmlContent []byte) string {
@@ -222,8 +361,10 @@ func extractText(n *html.Node) string {
 	return strings.TrimSpace(buf.String())
 }
 
+// IsUnhealthy reports if a status is a service issue or a service disruption.
+// The status icon text can be "Service Issue" or "Service Issue/Industry Alert".
 func IsUnhealthy(status string) bool {
-	return status == "Service Issue" || status == "Service Disruption"
+	return strings.HasPrefix(status, "Service Issue") || strings.HasPrefix(status, "Service Disruption")
 }
 
 func ExtractOutageID(url string) string {

@@ -11,7 +11,7 @@
 
 # FRB Status CLI
 
-A CLI tool to monitor the status of [Federal Reserve services](https://www.frbservices.org/app/status/serviceStatus.do) and be alerted to issues via Slack.
+A CLI tool to monitor the status of [Federal Reserve services](https://www.frbservices.org/service-status/) and be alerted to issues via Slack.
 
 ## Installation
 
@@ -27,7 +27,15 @@ go install github.com/moov-io/frbstatus@latest
 ./frbstatus -format json   # Output in JSON format
 ```
 
-Example CLI Usage:
+The status page at https://www.frbservices.org/service-status/ shows the status
+inside an iframe. This tool reads the page in that iframe,
+https://app.frbservices.org/app/status/serviceStatus.do, and the message pages
+it links to. The Federal Reserve does not publish a JSON or RSS feed of the status.
+
+If the page has no services, or the request fails, the tool prints an error to
+stderr and exits with code 1. An empty result is never a healthy result.
+
+Example CLI Usage (real output from 2026-12-03):
 
 ```
 $ frbstatus
@@ -42,7 +50,7 @@ Account Services               Normal Operations
 Central Bank                   Normal Operations
 Check 21                       Normal Operations
 Check Adjustments              Normal Operations
-FedACH                         ⚠️  Service Disruption
+FedACH                         Normal Operations
 FedCash                        Normal Operations
 FedNow                         Normal Operations
 Fedwire Funds                  Normal Operations
