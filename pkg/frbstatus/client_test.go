@@ -1,6 +1,8 @@
 package frbstatus
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"strings"
 	"testing"
@@ -104,4 +106,190 @@ func TestStatusPageParsing(t *testing.T) {
 	if !fedACHFound {
 		t.Error("Expected to find FedACH as unhealthy service")
 	}
+}
+
+func TestParseStatusPage__Live(t *testing.T) {
+	// service-status-2026-12-03.html is a capture of
+	// https://app.frbservices.org/app/status/serviceStatus.do
+	content, err := os.ReadFile("testdata/service-status-2026-12-03.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	services := ParseStatusPage(content)
+
+	names := []string{
+		"Account Services", "Central Bank", "Check 21", "Check Adjustments", "FedACH",
+		"FedCash", "FedNow", "Fedwire Funds", "Fedwire Securities", "National Settlement",
+		"FedLine Advantage", "FedLine Command", "FedLine Direct", "FedLine Web", "FedMail",
+	}
+	if len(services) != len(names) {
+		t.Fatalf("got %d services, want %d: %+v", len(services), len(names), services)
+	}
+	for i, svc := range services {
+		if svc.Name != names[i] {
+			t.Errorf("services[%d].Name = %q, want %q", i, svc.Name, names[i])
+		}
+		if svc.Status != "Normal Operations" {
+			t.Errorf("%s status = %q, want Normal Operations", svc.Name, svc.Status)
+		}
+		if IsUnhealthy(svc.Status) {
+			t.Errorf("%s should be healthy", svc.Name)
+		}
+	}
+
+	// The link is in the name cell on the current page.
+	if got, want := services[4].DetailURL, "https://app.frbservices.org/app/status/message.do?sId=4"; got != want {
+		t.Errorf("FedACH DetailURL = %q, want %q", got, want)
+	}
+	// Services with no message link use the public page.
+	if got := services[0].DetailURL; got != PublicStatusURL {
+		t.Errorf("Account Services DetailURL = %q, want %q", got, PublicStatusURL)
+	}
+}
+
+func TestParseStatusPage__Empty(t *testing.T) {
+	// The WordPress page that replaced the old page has no service table.
+	pages := [][]byte{
+		nil,
+		[]byte("<html><body><h1>Service Status</h1><iframe src=\"x\"></iframe></body></html>"),
+	}
+	for _, page := range pages {
+		if services := ParseStatusPage(page); len(services) != 0 {
+			t.Errorf("got services from a page with no table: %+v", services)
+		}
+	}
+}
+
+func TestParseStatusPage__Unhealthy(t *testing.T) {
+	content, err := os.ReadFile("testdata/fedach-down.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, svc := range ParseStatusPage(content) {
+		if svc.Name == "FedACH" {
+			if !IsUnhealthy(svc.Status) {
+				t.Errorf("FedACH status %q should be unhealthy", svc.Status)
+			}
+			return
+		}
+	}
+	t.Error("FedACH not found")
+}
+
+func TestIsUnhealthy(t *testing.T) {
+	tests := map[string]bool{
+		"Normal Operations":               false,
+		"":                                false,
+		"Service Issue":                   true,
+		"Service Issue/Industry Alert":    true,
+		"Service Disruption":              true,
+		"Unknown Status That Is Not Seen": false,
+	}
+	for status, want := range tests {
+		if got := IsUnhealthy(status); got != want {
+			t.Errorf("IsUnhealthy(%q) = %v, want %v", status, got, want)
+		}
+	}
+}
+
+func TestParseMessageDetail(t *testing.T) {
+	content, err := os.ReadFile("testdata/message-fedach-2026-12-03.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	got := ParseMessageDetail(content)
+	want := "Last Updated: December 03, 2026 3:22 AM Eastern Time\n" +
+		"FedACH began processing for 12/03/2026 at 03:01 ET and is operating normally."
+	if got != want {
+		t.Errorf("ParseMessageDetail() =\n%q\nwant\n%q", got, want)
+	}
+}
+
+func TestClient__Fetch(t *testing.T) {
+	statusPage, err := os.ReadFile("testdata/service-status-2026-12-03.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("<html>another site</html>"))
+	}))
+	defer other.Close()
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/app/status/serviceStatus.do", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write(statusPage)
+	})
+	mux.HandleFunc("/app/status/message.do", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("message " + r.URL.Query().Get("sId")))
+	})
+	mux.HandleFunc("/app/status/outage.do", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("outage " + r.URL.Query().Get("oId")))
+	})
+	mux.HandleFunc("/moved", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, other.URL+"/service-status/", http.StatusMovedPermanently)
+	})
+	mux.HandleFunc("/broken", func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "nope", http.StatusInternalServerError)
+	})
+	server := httptest.NewServer(mux)
+	defer server.Close()
+
+	client := NewClient(WithBaseURL(server.URL))
+
+	t.Run("status page", func(t *testing.T) {
+		got, err := client.FetchStatusPage()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(ParseStatusPage(got)) != 15 {
+			t.Errorf("expected 15 services")
+		}
+	})
+
+	t.Run("outage", func(t *testing.T) {
+		if got, want := client.OutageURL("145787"), server.URL+"/app/status/outage.do?oId=145787"; got != want {
+			t.Errorf("OutageURL() = %q, want %q", got, want)
+		}
+		got, err := client.FetchOutageDetail("145787")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(got) != "outage 145787" {
+			t.Errorf("got %q", got)
+		}
+	})
+
+	t.Run("message", func(t *testing.T) {
+		got, err := client.FetchMessageDetail(server.URL + "/app/status/message.do?sId=4")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(got) != "message 4" {
+			t.Errorf("got %q", got)
+		}
+		if _, err := client.FetchMessageDetail(other.URL + "/app/status/message.do?sId=4"); err == nil {
+			t.Error("expected an error for a URL on another host")
+		}
+	})
+
+	t.Run("redirect to another host", func(t *testing.T) {
+		_, err := client.get(server.URL + "/moved")
+		if err == nil || !strings.Contains(err.Error(), "unexpected redirect") {
+			t.Errorf("expected a redirect error, got %v", err)
+		}
+	})
+
+	t.Run("non-2xx", func(t *testing.T) {
+		_, err := client.get(server.URL + "/broken")
+		if err == nil || !strings.Contains(err.Error(), "500") {
+			t.Errorf("expected a status error, got %v", err)
+		}
+		_, err = client.get(server.URL + "/missing")
+		if err == nil || !strings.Contains(err.Error(), "404") {
+			t.Errorf("expected a 404 error, got %v", err)
+		}
+	})
 }
