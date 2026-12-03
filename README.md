@@ -11,23 +11,52 @@
 
 # FRB Status CLI
 
-A CLI tool to monitor the status of [Federal Reserve services](https://www.frbservices.org/app/status/serviceStatus.do) and be alerted to issues via Slack.
+A CLI tool to monitor the status of [Federal Reserve services](https://www.frbservices.org/service-status/) and be alerted to issues via Slack.
 
 ## Installation
+
+### Download a release
+
+Download the archive for your system from the [releases page](https://github.com/moov-io/frbstatus/releases). Check it against the checksums file in the release. Then unpack it and run `frbstatus`:
+
+```bash
+tar -xzf frbstatus_<version>_linux_amd64.tar.gz
+./frbstatus -version
+```
+
+### Build with Go
+
+This needs Go 1.26 or newer.
 
 ```bash
 go install github.com/moov-io/frbstatus@latest
 ```
 
+`go install` puts the `frbstatus` binary in `$(go env GOPATH)/bin`, or in `$GOBIN` if you set it. Add that directory to your `PATH`:
+
+```bash
+export PATH="$PATH:$(go env GOPATH)/bin"
+```
+
 ## Usage
 
 ```bash
-./frbstatus                 # Show all services in table format
-./frbstatus -unhealthy     # Only show unhealthy services
-./frbstatus -format json   # Output in JSON format
+frbstatus                  # Show all services in table format
+frbstatus -unhealthy       # Only show unhealthy services
+frbstatus -format json     # Output in JSON format
+frbstatus -exit-code       # Exit with code 3 if a service is unhealthy
+frbstatus -version         # Show the version
 ```
 
-Example CLI Usage:
+The status page at https://www.frbservices.org/service-status/ shows the status
+inside an iframe. This tool reads the page in that iframe,
+https://app.frbservices.org/app/status/serviceStatus.do, and the message pages
+it links to. The Federal Reserve does not publish a JSON or RSS feed of the status.
+
+If the page has no services, or the request fails, the tool prints an error to
+stderr and exits with code 1. An empty result is never a healthy result.
+
+Example CLI Usage (real output from 2026-12-03):
 
 ```
 $ frbstatus
@@ -42,7 +71,7 @@ Account Services               Normal Operations
 Central Bank                   Normal Operations
 Check 21                       Normal Operations
 Check Adjustments              Normal Operations
-FedACH                         ⚠️  Service Disruption
+FedACH                         Normal Operations
 FedCash                        Normal Operations
 FedNow                         Normal Operations
 Fedwire Funds                  Normal Operations
@@ -57,27 +86,146 @@ FedMail                        Normal Operations
 
 ## Slack Alerts
 
-Configure the Slack webhook URL to receive alerts for unhealthy services:
+Set the Slack webhook URL to receive alerts for unhealthy services:
 
 ```bash
 SLACK_WEBHOOK_URL="https://hooks.slack.com/services/..." \
-  ./frbstatus -unhealthy
+  frbstatus
 ```
 
-When a Slack webhook URL is configured, the tool will:
-- Detect unhealthy services (Service Issue or Service Disruption)
-- Fetch details from the outage page
-- Send a formatted message to Slack with:
-  - Service name
-  - Latest update timestamps
-  - Link to view full details
+When a Slack webhook URL is set, the tool will:
+- Find unhealthy services (Service Issue or Service Disruption)
+- Fetch the details of the issue. This is the outage page when the page has an alert for the service. Otherwise it is the message page of the service.
+- Send a message to Slack with the service name, the last update time, the text of the update, and a link to the details
+
+The tool sends an alert for every unhealthy service on every run. It does this with or without the `-unhealthy` flag. The `-unhealthy` flag changes only what the tool prints. The tool keeps no state, so a long issue sends the same alert on each run. Run the tool at an interval that you accept for repeat alerts. A check every 30 minutes is a good start.
+
+If Slack returns a status other than 2xx, or the request fails, the tool prints the error to stderr and exits with code 1. The error does not include the webhook URL.
+
+## Run on a schedule
+
+The tool runs once and exits. Use a scheduler to run it at an interval.
+
+### cron
+
+```cron
+*/30 * * * * SLACK_WEBHOOK_URL="https://hooks.slack.com/services/..." /usr/local/bin/frbstatus -unhealthy -exit-code >/dev/null
+```
+
+cron sends the output of a failed run to the user by email. The tool writes errors to stderr, so you see them when the page cannot be read.
+
+### systemd timer
+
+`/etc/systemd/system/frbstatus.service`:
+
+```ini
+[Unit]
+Description=Check the Federal Reserve service status
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/frbstatus.env
+ExecStart=/usr/local/bin/frbstatus -unhealthy
+```
+
+`/etc/frbstatus.env`:
+
+```
+SLACK_WEBHOOK_URL=https://hooks.slack.com/services/...
+```
+
+`/etc/systemd/system/frbstatus.timer`:
+
+```ini
+[Unit]
+Description=Check the Federal Reserve service status every 30 minutes
+
+[Timer]
+OnCalendar=*:0/30
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+```
+
+Enable it with `systemctl enable --now frbstatus.timer`. A failed run shows in `systemctl status frbstatus.service` and in `journalctl -u frbstatus.service`.
+
+### Kubernetes CronJob
+
+```yaml
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: frbstatus
+spec:
+  schedule: "*/30 * * * *"
+  concurrencyPolicy: Forbid
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      template:
+        spec:
+          restartPolicy: Never
+          containers:
+            - name: frbstatus
+              image: <an image that has the frbstatus binary>
+              args: ["-unhealthy"]
+              env:
+                - name: SLACK_WEBHOOK_URL
+                  valueFrom:
+                    secretKeyRef:
+                      name: frbstatus
+                      key: slack-webhook-url
+```
+
+The project does not publish a container image. Build an image that has the binary from a release.
+
+### GitHub Actions
+
+This repository runs [notify.yml](.github/workflows/notify.yml) every 30 minutes. It is a working example. A failed run means the tool could not read the status.
 
 ## Flags
 
-| Flag             | Description                                   |
-|------------------|-----------------------------------------------|
-| `-format string` | Output format: table or json (default: table) |
-| `-unhealthy`     | Only report unhealthy services                |
+| Flag             | Description                                                      |
+|------------------|------------------------------------------------------------------|
+| `-format string` | Output format: `table` or `json` (default: `table`). Any other value exits with code 2. |
+| `-unhealthy`     | Only print unhealthy services                                    |
+| `-exit-code`     | Exit with code 3 when a service is unhealthy                     |
+| `-version`       | Print the version and exit                                       |
+
+## Exit codes
+
+| Code | Meaning                                                                                   |
+|------|-------------------------------------------------------------------------------------------|
+| 0    | The status was read. With `-exit-code`, no service is unhealthy.                          |
+| 1    | An error. The status page could not be fetched, it has no services, or Slack rejected a message. |
+| 2    | A flag is not valid.                                                                      |
+| 3    | A service is unhealthy. The tool uses this code only with `-exit-code`.                   |
+
+Without `-exit-code`, unhealthy services do not change the exit code. A Slack error (code 1) has priority over code 3.
+
+## JSON output
+
+`-format json` prints an array of services. The array is `[]` when no service matches, for example with `-unhealthy` and no unhealthy service.
+
+```json
+[
+  {
+    "Name": "FedACH",
+    "Status": "Normal Operations",
+    "DetailURL": "https://app.frbservices.org/app/status/message.do?sId=4",
+    "OutletURL": "https://app.frbservices.org/app/status/message.do?sId=4"
+  }
+]
+```
+
+- `Name` and `Status` are the text from the status page. Status is `Normal Operations`, `Service Issue` or `Service Disruption`.
+- `DetailURL` is the message page of the service. It is `https://www.frbservices.org/service-status/` when the service has no message page.
+- `OutletURL` is the outage page when the status page has an alert for the service. Otherwise it is the same as `DetailURL`.
+
+## Library
+
+The `pkg/frbstatus` package has the client and the parser. See the [package documentation](https://pkg.go.dev/github.com/moov-io/frbstatus/pkg/frbstatus).
 
 ## License
 
