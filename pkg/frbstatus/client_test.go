@@ -312,3 +312,23 @@ func TestResolveLink(t *testing.T) {
 		}
 	}
 }
+
+func TestParseAlerts__Services(t *testing.T) {
+	content, err := os.ReadFile("testdata/fedach-down.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, name := range []string{
+		"FedLine Advantage", "FedLine Command", "FedLine Direct", "FedLine Web", "FedMail",
+		"Fedwire Funds", "FedNow", "Check 21",
+	} {
+		page := strings.ReplaceAll(string(content), "FedACH&reg;", name+"&reg;")
+		page = strings.ReplaceAll(page, "FedACH", name)
+
+		alerts := ParseAlerts([]byte(page))
+		if len(alerts) != 1 || alerts[0].ServiceName != name || alerts[0].OutageID != "145787" {
+			t.Errorf("%s: got alerts %+v", name, alerts)
+		}
+	}
+}
