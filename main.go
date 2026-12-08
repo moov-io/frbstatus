@@ -11,8 +11,10 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/signal"
 	"runtime/debug"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/moov-io/frbstatus/pkg/frbstatus"
@@ -54,6 +56,10 @@ func versionString() string {
 }
 
 func main() {
+	// A closed stdout pipe (frbstatus -format json | head -n 0) would kill
+	// the process with SIGPIPE before Slack alerts are sent. Ignore SIGPIPE
+	// so the write returns EPIPE instead.
+	signal.Ignore(syscall.SIGPIPE)
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr, os.Getenv, frbstatus.NewClient(), http.DefaultClient))
 }
 
@@ -287,11 +293,11 @@ func sendToSlack(httpClient *http.Client, webhookURL string, message string) err
 		// Do not use resp.Status. Its reason phrase comes from the server and
 		// can have the webhook path.
 		status := strings.TrimSpace(fmt.Sprintf("%d %s", resp.StatusCode, http.StatusText(resp.StatusCode)))
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, maxSlackErrorBody+1))
-		if len(body) > maxSlackErrorBody {
+		body, err := io.ReadAll(io.LimitReader(resp.Body, maxSlackErrorBody+1))
+		if err != nil || len(body) > maxSlackErrorBody {
 			// A cut body can have part of the webhook path that redactWebhook
 			// does not find, so do not show it.
-			return fmt.Errorf("slack returned %s (the response body is too long to show)", status)
+			return fmt.Errorf("slack returned %s (the response body cannot be shown)", status)
 		}
 		return fmt.Errorf("slack returned %s: %s", status, redactWebhook(webhookURL, strings.TrimSpace(string(body))))
 	}

@@ -392,6 +392,38 @@ func TestRun__Slack(t *testing.T) {
 		}
 	})
 
+	t.Run("partial body read error is not shown", func(t *testing.T) {
+		const webhookPath = "/services/T000/B000/secret"
+		var stderr bytes.Buffer
+		getenv := func(key string) string {
+			if key == "SLACK_WEBHOOK_URL" {
+				return "https://hooks.slack.com" + webhookPath
+			}
+			return ""
+		}
+		client := frbstatus.NewClient(frbstatus.WithBaseURL(server.URL))
+		httpClient := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+			return &http.Response{
+				StatusCode: http.StatusBadRequest,
+				Header:     make(http.Header),
+				Body: &errAfterBytes{
+					data: []byte(webhookPath[:len(webhookPath)/2]),
+					err:  errors.New("read error"),
+				},
+			}, nil
+		})}
+		code := run(nil, &bytes.Buffer{}, &stderr, getenv, client, httpClient)
+		if code != exitError {
+			t.Errorf("exit code = %d, want %d", code, exitError)
+		}
+		if !strings.Contains(stderr.String(), "400") {
+			t.Errorf("stderr has no status: %s", stderr.String())
+		}
+		if strings.Contains(stderr.String(), "/services/") {
+			t.Errorf("stderr has part of the webhook path: %s", stderr.String())
+		}
+	})
+
 	t.Run("long body is not shown", func(t *testing.T) {
 		const webhookPath = "/services/T000/B000/secret"
 		echo := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -405,7 +437,7 @@ func TestRun__Slack(t *testing.T) {
 		if code != exitError {
 			t.Errorf("exit code = %d, want %d", code, exitError)
 		}
-		if !strings.Contains(stderr, "400") || !strings.Contains(stderr, "too long to show") {
+		if !strings.Contains(stderr, "400") || !strings.Contains(stderr, "cannot be shown") {
 			t.Errorf("stderr has no status or note: %s", stderr)
 		}
 		if strings.Contains(stderr, "/services/") {
@@ -532,3 +564,22 @@ func TestRun__Slack(t *testing.T) {
 type failWriter struct{}
 
 func (failWriter) Write([]byte) (int, error) { return 0, errors.New("disk full") }
+
+type errAfterBytes struct {
+	data []byte
+	err  error
+}
+
+func (r *errAfterBytes) Read(p []byte) (int, error) {
+	n := copy(p, r.data)
+	r.data = r.data[n:]
+	return n, r.err
+}
+
+func (r *errAfterBytes) Close() error { return nil }
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
+}

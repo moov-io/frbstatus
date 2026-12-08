@@ -32,10 +32,10 @@ This needs Go 1.26 or newer.
 go install github.com/moov-io/frbstatus@latest
 ```
 
-`go install` puts the `frbstatus` binary in `$(go env GOPATH)/bin`, or in `$GOBIN` if you set it. Add that directory to your `PATH`:
+`go install` puts the `frbstatus` binary in `$(go env GOBIN)` when that is set, and in `$(go env GOPATH)/bin` otherwise. Add that directory to your `PATH`:
 
 ```bash
-export PATH="$PATH:$(go env GOPATH)/bin"
+export PATH="$PATH:$(d=$(go env GOBIN); echo "${d:-$(go env GOPATH)/bin}")"
 ```
 
 ## Usage
