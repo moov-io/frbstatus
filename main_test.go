@@ -110,6 +110,25 @@ func TestBuildSlackMessage__FetchError(t *testing.T) {
 	})
 }
 
+func TestBuildSlackMessage__TruncatedDetail(t *testing.T) {
+	long := strings.Repeat("x", maxDetailLength+25)
+	fetcher := &fakeFetcher{message: []byte("<p>FedACH</p><p>" + long + "</p>")}
+	svc := frbstatus.Service{
+		Name:      "FedACH",
+		Status:    "Service Disruption",
+		DetailURL: "https://app.frbservices.org/app/status/message.do?sId=4",
+	}
+
+	got := buildSlackMessage(fetcher, svc)
+
+	want := "*⚠️ FRB Service Issue: FedACH*\n\n" +
+		strings.Repeat("x", maxDetailLength) + "...\n\n" +
+		"<https://app.frbservices.org/app/status/message.do?sId=4|View Details>"
+	if got != want {
+		t.Errorf("got:\n%s\nwant:\n%s", got, want)
+	}
+}
+
 func TestBuildSlackMessage__NoDetailPage(t *testing.T) {
 	fetcher := &fakeFetcher{}
 	svc := frbstatus.Service{

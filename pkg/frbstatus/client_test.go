@@ -168,6 +168,31 @@ func TestParseStatusPage__Unhealthy(t *testing.T) {
 	}
 	for _, svc := range ParseStatusPage(content) {
 		if svc.Name == "FedACH" {
+			if svc.Status != "Service Issue" {
+				t.Errorf("FedACH status = %q, want Service Issue", svc.Status)
+			}
+			if !strings.Contains(svc.DetailURL, "message.do") {
+				t.Errorf("FedACH DetailURL = %q, want it to contain message.do", svc.DetailURL)
+			}
+			if !IsUnhealthy(svc.Status) {
+				t.Errorf("FedACH status %q should be unhealthy", svc.Status)
+			}
+			return
+		}
+	}
+	t.Error("FedACH not found")
+}
+
+func TestParseStatusPage__Disruption(t *testing.T) {
+	content, err := os.ReadFile("testdata/fedach-disruption.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, svc := range ParseStatusPage(content) {
+		if svc.Name == "FedACH" {
+			if svc.Status != "Service Disruption" {
+				t.Errorf("FedACH status = %q, want Service Disruption", svc.Status)
+			}
 			if !IsUnhealthy(svc.Status) {
 				t.Errorf("FedACH status %q should be unhealthy", svc.Status)
 			}

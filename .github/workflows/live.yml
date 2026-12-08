@@ -26,4 +26,4 @@ jobs:
         persist-credentials: false
 
     - name: Test against the live status page
-      run: go test -tags live -run TestLive -v ./pkg/frbstatus
+      run: go test -tags live -run '^TestLive$' -count=1 -v ./pkg/frbstatus

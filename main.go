@@ -106,7 +106,7 @@ const maxDetailLength = 1000
 func buildSlackMessage(fetcher detailFetcher, svc frbstatus.Service) string {
 	message := fmt.Sprintf(
 		"*⚠️ FRB Service Issue: %s*",
-		svc.Name,
+		slackEscape.Replace(svc.Name),
 	)
 
 	link := svc.DetailURL
