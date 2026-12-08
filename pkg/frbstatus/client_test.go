@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -355,5 +356,32 @@ func TestParseAlerts__Services(t *testing.T) {
 		if len(alerts) != 1 || alerts[0].ServiceName != name || alerts[0].OutageID != "145787" {
 			t.Errorf("%s: got alerts %+v", name, alerts)
 		}
+	}
+}
+
+func TestParseAlerts__FedACHAndFedLine(t *testing.T) {
+	content, err := os.ReadFile("testdata/fedach-down.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// An alert that names FedACH and FedLine products applies to each service.
+	page := strings.Replace(string(content), "Affected Areas: </strong>", "Affected Areas: </strong>FedLine Advantage&reg;, FedLine Direct&reg;,", 1)
+	if page == string(content) {
+		t.Fatal("test page did not change")
+	}
+
+	alerts := ParseAlerts([]byte(page))
+	got := make(map[string]string)
+	for _, alert := range alerts {
+		got[alert.ServiceName] = alert.OutageID
+	}
+	want := map[string]string{
+		"FedACH":            "145787",
+		"FedLine Advantage": "145787",
+		"FedLine Direct":    "145787",
+	}
+	if len(alerts) != len(want) || !reflect.DeepEqual(got, want) {
+		t.Errorf("got alerts %+v, want %v", alerts, want)
 	}
 }

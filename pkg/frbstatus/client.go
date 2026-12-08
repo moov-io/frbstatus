@@ -400,9 +400,13 @@ func ParseAlerts(htmlContent []byte) []Alert {
 	f = func(n *html.Node) {
 		if n.Type == html.ElementNode && n.Data == "h2" {
 			if strings.Contains(extractText(n), "Alert") {
-				alert := parseAlertSection(n)
-				if alert.ServiceName != "" && alert.OutageID != "" {
-					alerts = append(alerts, alert)
+				names, outageID := parseAlertSection(n)
+				if outageID != "" {
+					// An alert can name more than one service. Add the alert
+					// for each service, so that each one gets the outage link.
+					for _, name := range names {
+						alerts = append(alerts, Alert{ServiceName: name, OutageID: outageID})
+					}
 				}
 			}
 		}
@@ -416,22 +420,19 @@ func ParseAlerts(htmlContent []byte) []Alert {
 	return alerts
 }
 
-func parseAlertSection(h2 *html.Node) Alert {
-	alert := Alert{}
-
+func parseAlertSection(h2 *html.Node) (names []string, outageID string) {
 	for c := h2.NextSibling; c != nil; c = c.NextSibling {
 		if c.Type == html.ElementNode && c.Data == "h2" {
 			break
 		}
 		if c.Type == html.ElementNode && c.Data == "p" {
-			alert.ServiceName = extractServiceFromAlert(c)
+			names = extractServicesFromAlert(c)
 			for link := c.FirstChild; link != nil; link = link.NextSibling {
 				if link.Type == html.ElementNode && link.Data == "a" {
 					for _, attr := range link.Attr {
 						if attr.Key == "onclick" {
-							outageID := extractOutageIDFromOnClick(attr.Val)
-							if outageID != "" {
-								alert.OutageID = outageID
+							if id := extractOutageIDFromOnClick(attr.Val); id != "" {
+								outageID = id
 							}
 						}
 					}
@@ -440,11 +441,11 @@ func parseAlertSection(h2 *html.Node) Alert {
 		}
 	}
 
-	return alert
+	return names, outageID
 }
 
 // alertServices are the service names that an alert can name, as they appear
-// in the status table. The more specific names are first.
+// in the status table. No name contains another name.
 var alertServices = []string{
 	"FedLine Advantage",
 	"FedLine Command",
@@ -466,14 +467,16 @@ var alertServices = []string{
 // serviceMarks removes the trademark signs that follow product names.
 var serviceMarks = strings.NewReplacer("®", "", "™", "", "\u00a0", " ")
 
-func extractServiceFromAlert(p *html.Node) string {
+// extractServicesFromAlert returns each service name that the alert names.
+func extractServicesFromAlert(p *html.Node) []string {
 	text := strings.Join(strings.Fields(serviceMarks.Replace(extractText(p))), " ")
+	var names []string
 	for _, name := range alertServices {
 		if strings.Contains(text, name) {
-			return name
+			names = append(names, name)
 		}
 	}
-	return ""
+	return names
 }
 
 func extractOutageIDFromOnClick(onclick string) string {
