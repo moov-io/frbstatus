@@ -315,6 +315,11 @@ func TestRun__Version(t *testing.T) {
 	if want := "frbstatus 1.2.3 (commit abc1234, built 2026-12-03T00:00:00Z)\n"; stdout != want {
 		t.Errorf("got %q, want %q", stdout, want)
 	}
+
+	var stderr bytes.Buffer
+	if code := run([]string{"-version"}, failWriter{}, &stderr, func(string) string { return "" }, frbstatus.NewClient(), http.DefaultClient); code != exitError {
+		t.Errorf("exit code = %d, want %d for a write error", code, exitError)
+	}
 }
 
 func TestRun__Slack(t *testing.T) {
@@ -442,6 +447,55 @@ func TestRun__Slack(t *testing.T) {
 			t.Errorf("exit code = %d, want %d", code, exitError)
 		}
 		if !strings.Contains(stderr.String(), "Error writing JSON") {
+			t.Errorf("stderr has no write error: %s", stderr.String())
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if len(messages) != 1 {
+			t.Errorf("got %d messages, want 1", len(messages))
+		}
+	})
+
+	t.Run("reason phrase is not shown", func(t *testing.T) {
+		const webhookPath = "/services/T000/B000/secret"
+		raw := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			// Write a status line with the webhook path as the reason phrase.
+			conn, buf, err := w.(http.Hijacker).Hijack()
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			defer conn.Close()
+			_, _ = buf.WriteString("HTTP/1.1 403 " + r.URL.Path + "\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+			_ = buf.Flush()
+		}))
+		defer raw.Close()
+
+		code, _, stderr := runCLI(t, server, map[string]string{"SLACK_WEBHOOK_URL": raw.URL + webhookPath})
+		if code != exitError {
+			t.Errorf("exit code = %d, want %d", code, exitError)
+		}
+		if !strings.Contains(stderr, "403 Forbidden") {
+			t.Errorf("stderr has no status: %s", stderr)
+		}
+		if strings.Contains(stderr, "/services/") {
+			t.Errorf("stderr has the webhook path: %s", stderr)
+		}
+	})
+
+	t.Run("table write error still sends", func(t *testing.T) {
+		mu.Lock()
+		status = http.StatusOK
+		messages = nil
+		mu.Unlock()
+		var stderr bytes.Buffer
+		getenv := func(key string) string { return env[key] }
+		client := frbstatus.NewClient(frbstatus.WithBaseURL(server.URL))
+		code := run(nil, failWriter{}, &stderr, getenv, client, http.DefaultClient)
+		if code != exitError {
+			t.Errorf("exit code = %d, want %d", code, exitError)
+		}
+		if !strings.Contains(stderr.String(), "Error writing table") {
 			t.Errorf("stderr has no write error: %s", stderr.String())
 		}
 		mu.Lock()

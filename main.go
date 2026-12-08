@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -71,7 +72,10 @@ func run(args []string, stdout, stderr io.Writer, getenv func(string) string, cl
 	}
 
 	if *showVersion {
-		fmt.Fprintln(stdout, versionString())
+		if _, err := fmt.Fprintln(stdout, versionString()); err != nil {
+			fmt.Fprintf(stderr, "Error writing version: %v\n", err)
+			return exitError
+		}
 		return exitOK
 	}
 
@@ -120,15 +124,18 @@ func run(args []string, stdout, stderr io.Writer, getenv func(string) string, cl
 
 	code := exitOK
 
+	// A failed write does not stop the Slack alerts below.
 	switch *format {
 	case "json":
-		// A failed write does not stop the Slack alerts below.
 		if err := outputJSON(stdout, outputServices); err != nil {
 			fmt.Fprintf(stderr, "Error writing JSON: %v\n", err)
 			code = exitError
 		}
 	default:
-		outputTable(stdout, outputServices)
+		if err := outputTable(stdout, outputServices); err != nil {
+			fmt.Fprintf(stderr, "Error writing table: %v\n", err)
+			code = exitError
+		}
 	}
 
 	// Slack alerts are sent for every unhealthy service on every run. The
@@ -151,7 +158,9 @@ func run(args []string, stdout, stderr io.Writer, getenv func(string) string, cl
 	return code
 }
 
-func outputTable(w io.Writer, services []frbstatus.Service) {
+// outputTable writes the services as a table. It returns the first write error.
+func outputTable(out io.Writer, services []frbstatus.Service) error {
+	w := bufio.NewWriter(out)
 	fmt.Fprintf(w, "\nFRB Service Status\n")
 	fmt.Fprintf(w, "==================\n\n")
 
@@ -168,6 +177,7 @@ func outputTable(w io.Writer, services []frbstatus.Service) {
 		}
 		fmt.Fprintf(w, "%-30s %s\n", svc.Name, status)
 	}
+	return w.Flush()
 }
 
 // outputJSON writes the services as a JSON array. The array is [] when empty.
@@ -274,13 +284,16 @@ func sendToSlack(httpClient *http.Client, webhookURL string, message string) err
 	defer resp.Body.Close()
 
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		// Do not use resp.Status. Its reason phrase comes from the server and
+		// can have the webhook path.
+		status := strings.TrimSpace(fmt.Sprintf("%d %s", resp.StatusCode, http.StatusText(resp.StatusCode)))
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, maxSlackErrorBody+1))
 		if len(body) > maxSlackErrorBody {
 			// A cut body can have part of the webhook path that redactWebhook
 			// does not find, so do not show it.
-			return fmt.Errorf("slack returned %s (the response body is too long to show)", resp.Status)
+			return fmt.Errorf("slack returned %s (the response body is too long to show)", status)
 		}
-		return fmt.Errorf("slack returned %s: %s", resp.Status, redactWebhook(webhookURL, strings.TrimSpace(string(body))))
+		return fmt.Errorf("slack returned %s: %s", status, redactWebhook(webhookURL, strings.TrimSpace(string(body))))
 	}
 	return nil
 }
