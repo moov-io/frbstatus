@@ -118,17 +118,18 @@ func run(args []string, stdout, stderr io.Writer, getenv func(string) string, cl
 		outputServices = append(outputServices, svc)
 	}
 
+	code := exitOK
+
 	switch *format {
 	case "json":
+		// A failed write does not stop the Slack alerts below.
 		if err := outputJSON(stdout, outputServices); err != nil {
 			fmt.Fprintf(stderr, "Error writing JSON: %v\n", err)
-			return exitError
+			code = exitError
 		}
 	default:
 		outputTable(stdout, outputServices)
 	}
-
-	code := exitOK
 
 	// Slack alerts are sent for every unhealthy service on every run. The
 	// -unhealthy flag only changes what is printed.
@@ -244,7 +245,7 @@ func buildSlackMessage(fetcher detailFetcher, svc frbstatus.Service) string {
 }
 
 // sendToSlack posts a message to a Slack webhook. It returns an error for a
-// transport error and for a non-2xx response. The response body is in the
+// transport error and for a non-2xx response. A short response body is in the
 // error. The webhook URL and its path are replaced with "[redacted]".
 func sendToSlack(httpClient *http.Client, webhookURL string, message string) error {
 	data, err := json.Marshal(map[string]string{"text": message})
@@ -267,16 +268,25 @@ func sendToSlack(httpClient *http.Client, webhookURL string, message string) err
 		if errors.As(err, &urlErr) {
 			err = urlErr.Err
 		}
-		return err
+		// The error can have a redirect Location with the webhook path.
+		return errors.New(redactWebhook(webhookURL, err.Error()))
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, maxSlackErrorBody+1))
+		if len(body) > maxSlackErrorBody {
+			// A cut body can have part of the webhook path that redactWebhook
+			// does not find, so do not show it.
+			return fmt.Errorf("slack returned %s (the response body is too long to show)", resp.Status)
+		}
 		return fmt.Errorf("slack returned %s: %s", resp.Status, redactWebhook(webhookURL, strings.TrimSpace(string(body))))
 	}
 	return nil
 }
+
+// maxSlackErrorBody is the largest Slack error body that is put in an error.
+const maxSlackErrorBody = 1024
 
 // redactWebhook replaces the webhook URL and its path so a Slack error body
 // cannot leak the secret.

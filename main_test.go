@@ -387,6 +387,70 @@ func TestRun__Slack(t *testing.T) {
 		}
 	})
 
+	t.Run("long body is not shown", func(t *testing.T) {
+		const webhookPath = "/services/T000/B000/secret"
+		echo := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusBadRequest)
+			// The webhook path crosses the body limit, so the cut body has a part of it.
+			_, _ = w.Write([]byte(strings.Repeat("x", maxSlackErrorBody-10) + r.URL.Path))
+		}))
+		defer echo.Close()
+
+		code, _, stderr := runCLI(t, server, map[string]string{"SLACK_WEBHOOK_URL": echo.URL + webhookPath})
+		if code != exitError {
+			t.Errorf("exit code = %d, want %d", code, exitError)
+		}
+		if !strings.Contains(stderr, "400") || !strings.Contains(stderr, "too long to show") {
+			t.Errorf("stderr has no status or note: %s", stderr)
+		}
+		if strings.Contains(stderr, "/services/") {
+			t.Errorf("stderr has part of the webhook path: %s", stderr)
+		}
+	})
+
+	t.Run("bad redirect redacts webhook path", func(t *testing.T) {
+		const webhookPath = "/services/T000/B000/secret"
+		redirect := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			// A Location that cannot be parsed puts its value in the client error.
+			w.Header().Set("Location", "http://%zz"+r.URL.Path)
+			w.WriteHeader(http.StatusFound)
+		}))
+		defer redirect.Close()
+
+		code, _, stderr := runCLI(t, server, map[string]string{"SLACK_WEBHOOK_URL": redirect.URL + webhookPath})
+		if code != exitError {
+			t.Errorf("exit code = %d, want %d", code, exitError)
+		}
+		if !strings.Contains(stderr, "[redacted]") {
+			t.Errorf("stderr has no redacted error: %s", stderr)
+		}
+		if strings.Contains(stderr, webhookPath) {
+			t.Errorf("stderr has the webhook path: %s", stderr)
+		}
+	})
+
+	t.Run("JSON write error still sends", func(t *testing.T) {
+		mu.Lock()
+		status = http.StatusOK
+		messages = nil
+		mu.Unlock()
+		var stderr bytes.Buffer
+		getenv := func(key string) string { return env[key] }
+		client := frbstatus.NewClient(frbstatus.WithBaseURL(server.URL))
+		code := run([]string{"-format", "json"}, failWriter{}, &stderr, getenv, client, http.DefaultClient)
+		if code != exitError {
+			t.Errorf("exit code = %d, want %d", code, exitError)
+		}
+		if !strings.Contains(stderr.String(), "Error writing JSON") {
+			t.Errorf("stderr has no write error: %s", stderr.String())
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if len(messages) != 1 {
+			t.Errorf("got %d messages, want 1", len(messages))
+		}
+	})
+
 	t.Run("404 redacts webhook path", func(t *testing.T) {
 		const webhookPath = "/services/T000/B000/secret"
 		echo := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -410,3 +474,7 @@ func TestRun__Slack(t *testing.T) {
 		}
 	})
 }
+
+type failWriter struct{}
+
+func (failWriter) Write([]byte) (int, error) { return 0, errors.New("disk full") }
