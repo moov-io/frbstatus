@@ -241,6 +241,29 @@ func TestRun__Unhealthy(t *testing.T) {
 	}
 }
 
+func TestRun__OutletURL(t *testing.T) {
+	server := statusServer(t, readTestdata(t, "fedach-down.html"))
+
+	code, stdout, _ := runCLI(t, server, nil, "-format", "json")
+	if code != exitOK {
+		t.Fatalf("exit code = %d", code)
+	}
+	var services []frbstatus.Service
+	if err := json.Unmarshal([]byte(stdout), &services); err != nil {
+		t.Fatal(err)
+	}
+	for _, svc := range services {
+		if svc.Name != "FedACH" {
+			continue
+		}
+		if !strings.Contains(svc.OutletURL, "outage.do?oId=145787") {
+			t.Errorf("FedACH OutletURL = %q, want it to contain outage.do?oId=145787", svc.OutletURL)
+		}
+		return
+	}
+	t.Error("FedACH not found")
+}
+
 func TestRun__Errors(t *testing.T) {
 	t.Run("no services", func(t *testing.T) {
 		server := statusServer(t, []byte("<html><body>Service Status</body></html>"))
@@ -361,6 +384,29 @@ func TestRun__Slack(t *testing.T) {
 		}
 		if strings.Contains(stderr, "secret") {
 			t.Errorf("stderr has the webhook URL: %s", stderr)
+		}
+	})
+
+	t.Run("404 redacts webhook path", func(t *testing.T) {
+		const webhookPath = "/services/T000/B000/secret"
+		echo := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte("no_service " + r.URL.Path))
+		}))
+		defer echo.Close()
+
+		code, _, stderr := runCLI(t, server, map[string]string{"SLACK_WEBHOOK_URL": echo.URL + webhookPath})
+		if code != exitError {
+			t.Errorf("exit code = %d, want %d", code, exitError)
+		}
+		if !strings.Contains(stderr, "404") {
+			t.Errorf("stderr has no status: %s", stderr)
+		}
+		if !strings.Contains(stderr, "[redacted]") {
+			t.Errorf("stderr has no redacted body: %s", stderr)
+		}
+		if strings.Contains(stderr, webhookPath) {
+			t.Errorf("stderr has the webhook path: %s", stderr)
 		}
 	})
 }

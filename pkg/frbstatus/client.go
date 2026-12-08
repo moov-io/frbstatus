@@ -36,8 +36,9 @@ var ErrNoServices = errors.New("frbstatus: no services found on the status page"
 // Service is one row of the status table.
 //
 // DetailURL is the page with the latest message for the service. It is the
-// public status page when the service has no message page. OutletURL is the
-// outage page when an alert names the service, and DetailURL otherwise.
+// public status page when the service has no message page. ParseStatusPage
+// sets OutletURL to DetailURL. The CLI sets OutletURL to the outage page
+// when an alert names the service.
 type Service struct {
 	Name      string
 	Status    string

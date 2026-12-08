@@ -96,7 +96,7 @@ SLACK_WEBHOOK_URL="https://hooks.slack.com/services/..." \
 When a Slack webhook URL is set, the tool will:
 - Find unhealthy services (Service Issue or Service Disruption)
 - Fetch the details of the issue. This is the outage page when the page has an alert for the service. Otherwise it is the message page of the service.
-- Send a message to Slack with the service name, the last update time, the text of the update, and a link to the details
+- Send a message to Slack with the service name, the update times from the outage page (or the time and text from the message page when there is no alert), and a link
 
 The tool sends an alert for every unhealthy service on every run. It does this with or without the `-unhealthy` flag. The `-unhealthy` flag changes only what the tool prints. The tool keeps no state, so a long issue sends the same alert on each run. Run the tool at an interval that you accept for repeat alerts. A check every 30 minutes is a good start.
 
@@ -109,8 +109,10 @@ The tool runs once and exits. Use a scheduler to run it at an interval.
 ### cron
 
 ```cron
-*/30 * * * * SLACK_WEBHOOK_URL="https://hooks.slack.com/services/..." /usr/local/bin/frbstatus -unhealthy -exit-code >/dev/null
+*/30 * * * * set -a; . /etc/frbstatus.env; set +a; /usr/local/bin/frbstatus -unhealthy -exit-code >/dev/null
 ```
+
+Load `SLACK_WEBHOOK_URL` from `/etc/frbstatus.env`. The file should be readable only by the user that runs the job.
 
 cron sends the output of a failed run to the user by email. The tool writes errors to stderr, so you see them when the page cannot be read.
 
@@ -182,7 +184,7 @@ The project does not publish a container image. Build an image that has the bina
 
 ### GitHub Actions
 
-This repository runs [notify.yml](.github/workflows/notify.yml) every 30 minutes. It is a working example. A failed run means the tool could not read the status.
+This repository runs [notify.yml](.github/workflows/notify.yml) every 30 minutes. It is a working example. A failed run means the status page could not be read or Slack rejected a message.
 
 ## Flags
 

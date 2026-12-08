@@ -59,7 +59,7 @@ func main() {
 func run(args []string, stdout, stderr io.Writer, getenv func(string) string, client *frbstatus.StatusClient, httpClient *http.Client) int {
 	fs := flag.NewFlagSet("frbstatus", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	unhealthyOnly := fs.Bool("unhealthy", false, "only report unhealthy services")
+	unhealthyOnly := fs.Bool("unhealthy", false, "only print unhealthy services")
 	format := fs.String("format", "table", "output format (table, json)")
 	exitCode := fs.Bool("exit-code", false, fmt.Sprintf("exit with code %d when a service is unhealthy", exitUnhealthy))
 	showVersion := fs.Bool("version", false, "print the version and exit")
@@ -95,6 +95,17 @@ func run(args []string, stdout, stderr io.Writer, getenv func(string) string, cl
 		return exitError
 	}
 	alerts := frbstatus.ParseAlerts(statusPage)
+	alertMap := make(map[string]frbstatus.Alert)
+	for _, alert := range alerts {
+		alertMap[alert.ServiceName] = alert
+	}
+	for i := range services {
+		if frbstatus.IsUnhealthy(services[i].Status) {
+			if alert, ok := alertMap[services[i].Name]; ok && alert.OutageID != "" {
+				services[i].OutletURL = client.OutageURL(alert.OutageID)
+			}
+		}
+	}
 
 	outputServices := make([]frbstatus.Service, 0, len(services))
 	unhealthy := 0
@@ -122,15 +133,8 @@ func run(args []string, stdout, stderr io.Writer, getenv func(string) string, cl
 	// Slack alerts are sent for every unhealthy service on every run. The
 	// -unhealthy flag only changes what is printed.
 	if webhookURL := getenv("SLACK_WEBHOOK_URL"); webhookURL != "" {
-		alertMap := make(map[string]frbstatus.Alert)
-		for _, alert := range alerts {
-			alertMap[alert.ServiceName] = alert
-		}
 		for i := range services {
 			if frbstatus.IsUnhealthy(services[i].Status) {
-				if alert, ok := alertMap[services[i].Name]; ok && alert.OutageID != "" {
-					services[i].OutletURL = client.OutageURL(alert.OutageID)
-				}
 				message := buildSlackMessage(client, services[i])
 				if err := sendToSlack(httpClient, webhookURL, message); err != nil {
 					fmt.Fprintf(stderr, "Error sending %s alert to Slack: %v\n", services[i].Name, err)
@@ -240,8 +244,8 @@ func buildSlackMessage(fetcher detailFetcher, svc frbstatus.Service) string {
 }
 
 // sendToSlack posts a message to a Slack webhook. It returns an error for a
-// transport error and for a non-2xx response. The webhook URL is a secret, so
-// it is never in the error text.
+// transport error and for a non-2xx response. The response body is in the
+// error. The webhook URL and its path are replaced with "[redacted]".
 func sendToSlack(httpClient *http.Client, webhookURL string, message string) error {
 	data, err := json.Marshal(map[string]string{"text": message})
 	if err != nil {
@@ -269,7 +273,17 @@ func sendToSlack(httpClient *http.Client, webhookURL string, message string) err
 
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
-		return fmt.Errorf("slack returned %s: %s", resp.Status, strings.TrimSpace(string(body)))
+		return fmt.Errorf("slack returned %s: %s", resp.Status, redactWebhook(webhookURL, strings.TrimSpace(string(body))))
 	}
 	return nil
+}
+
+// redactWebhook replaces the webhook URL and its path so a Slack error body
+// cannot leak the secret.
+func redactWebhook(webhookURL, text string) string {
+	text = strings.ReplaceAll(text, webhookURL, "[redacted]")
+	if u, err := url.Parse(webhookURL); err == nil && u.Path != "" && u.Path != "/" {
+		text = strings.ReplaceAll(text, u.Path, "[redacted]")
+	}
+	return text
 }
