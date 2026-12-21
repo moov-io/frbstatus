@@ -1,6 +1,9 @@
 package frbstatus
 
 import (
+	"bytes"
+	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -384,4 +387,89 @@ func TestParseAlerts__FedACHAndFedLine(t *testing.T) {
 	if len(alerts) != len(want) || !reflect.DeepEqual(got, want) {
 		t.Errorf("got alerts %+v, want %v", alerts, want)
 	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
+}
+
+type failingBody struct{ err error }
+
+func (b failingBody) Read([]byte) (int, error) { return 0, b.err }
+
+func TestWithHTTPClient(t *testing.T) {
+	var gotURL string
+	custom := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		gotURL = req.URL.String()
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Body:       io.NopCloser(strings.NewReader("from custom client")),
+			Request:    req,
+		}, nil
+	})}
+
+	client := NewClient(WithBaseURL("http://status.test/"), WithHTTPClient(custom))
+	got, err := client.FetchStatusPage()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != "from custom client" {
+		t.Errorf("got %q", got)
+	}
+	if want := "http://status.test/app/status/serviceStatus.do"; gotURL != want {
+		t.Errorf("requested %q, want %q", gotURL, want)
+	}
+
+	if c := NewClient(WithHTTPClient(nil)); c.client.Timeout != defaultTimeout {
+		t.Errorf("a nil client replaced the default, timeout = %v", c.client.Timeout)
+	}
+}
+
+func TestClient__GetErrors(t *testing.T) {
+	boom := errors.New("boom")
+
+	t.Run("transport error", func(t *testing.T) {
+		client := NewClient(WithBaseURL("http://status.test"), WithHTTPClient(&http.Client{
+			Transport: roundTripFunc(func(*http.Request) (*http.Response, error) { return nil, boom }),
+		}))
+		if _, err := client.FetchStatusPage(); !errors.Is(err, boom) {
+			t.Errorf("expected the transport error, got %v", err)
+		}
+	})
+
+	t.Run("body read error", func(t *testing.T) {
+		client := NewClient(WithBaseURL("http://status.test"), WithHTTPClient(&http.Client{
+			Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(failingBody{err: boom}), Request: req}, nil
+			}),
+		}))
+		if _, err := client.FetchStatusPage(); !errors.Is(err, boom) {
+			t.Errorf("expected the read error, got %v", err)
+		}
+	})
+
+	t.Run("body size limit", func(t *testing.T) {
+		var size int
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write(bytes.Repeat([]byte("a"), size))
+		}))
+		defer server.Close()
+		client := NewClient(WithBaseURL(server.URL))
+
+		size = maxBodySize
+		got, err := client.FetchStatusPage()
+		if err != nil {
+			t.Fatalf("a body of exactly %d bytes failed: %v", maxBodySize, err)
+		}
+		if len(got) != maxBodySize {
+			t.Errorf("got %d bytes, want %d", len(got), maxBodySize)
+		}
+
+		size = maxBodySize + 1
+		if _, err := client.FetchStatusPage(); err == nil || !strings.Contains(err.Error(), "larger than") {
+			t.Errorf("expected a size error, got %v", err)
+		}
+	})
 }
