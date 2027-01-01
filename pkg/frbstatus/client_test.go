@@ -10,6 +10,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"golang.org/x/net/html"
 )
 
 func TestExtractOutageID(t *testing.T) {
@@ -233,6 +235,45 @@ func TestParseMessageDetail(t *testing.T) {
 		"FedACH began processing for 12/03/2026 at 03:01 ET and is operating normally."
 	if got != want {
 		t.Errorf("ParseMessageDetail() =\n%q\nwant\n%q", got, want)
+	}
+}
+
+func TestParseMessageDetail__LineBreaks(t *testing.T) {
+	// Message pages use <br> between headings and hours. Without those
+	// breaks, "Standard Availability:" runs into "REPORTING CENTRAL".
+	content := []byte(`<p>Central Bank <img alt="Normal Operations"/></p>
+<p><strong>Last Updated:</strong><br/>December 13, 2026 3:11 PM Eastern Time</p>
+<p>Central Bank Applications Standard Availability:<br/><br/>REPORTING CENTRAL<br/>Available daily, including US Bank holidays with the exception of scheduled maintenance.<br/><br/>RESERVES CENTRAL<br/>Available daily, including US Bank holidays with the exception of scheduled maintenance.</p>`)
+
+	got := ParseMessageDetail(content)
+	want := "Last Updated: December 13, 2026 3:11 PM Eastern Time\n" +
+		"Central Bank Applications Standard Availability:\n\n" +
+		"REPORTING CENTRAL\n" +
+		"Available daily, including US Bank holidays with the exception of scheduled maintenance.\n\n" +
+		"RESERVES CENTRAL\n" +
+		"Available daily, including US Bank holidays with the exception of scheduled maintenance."
+	if got != want {
+		t.Errorf("ParseMessageDetail() =\n%q\nwant\n%q", got, want)
+	}
+
+	// Only <br> makes a line break. Newlines in the HTML source are spaces.
+	wrapped := []byte("<p>FedACH</p>\n<p>FedACH began processing\n\t\tfor 12/03/2026 and is\n operating normally.<br>Next line.</p>")
+	got = ParseMessageDetail(wrapped)
+	want = "FedACH began processing for 12/03/2026 and is operating normally.\nNext line."
+	if got != want {
+		t.Errorf("ParseMessageDetail() =\n%q\nwant\n%q", got, want)
+	}
+}
+
+func TestExtractText__LineBreak(t *testing.T) {
+	// Single-line values, such as service names, get a space for <br>.
+	doc, err := html.Parse(strings.NewReader("<table><tr><td>Fedwire<br/>Funds</td></tr></table>"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	td := findElement(doc, "td")
+	if got := extractText(td); got != "Fedwire Funds" {
+		t.Errorf("extractText() = %q, want %q", got, "Fedwire Funds")
 	}
 }
 

@@ -2,10 +2,9 @@
 
 [![GoDoc](https://godoc.org/github.com/moov-io/frbstatus?status.svg)](https://godoc.org/github.com/moov-io/frbstatus)
 [![Build Status](https://github.com/moov-io/frbstatus/workflows/Go/badge.svg)](https://github.com/moov-io/frbstatus/actions)
-[![Go Report Card](https://goreportcard.com/badge/github.com/moov-io/frbstatus)](https://goreportcard.com/report/github.com/moov-io/frbstatus)
 [![Repo Size](https://img.shields.io/github/languages/code-size/moov-io/frbstatus?label=project%20size)](https://github.com/moov-io/frbstatus)
 [![MIT License](https://img.shields.io/badge/license-MIT-blue.svg)](https://raw.githubusercontent.com/moov-io/frbstatus/master/LICENSE)
-[![Slack Channel](https://slack.moov.io/badge.svg?bg=e01563&fgColor=fffff)](https://slack.moov.io/)
+[![Slack Channel](https://img.shields.io/badge/slack-join-e01563)](https://slack.moov.io/)
 [![GitHub Stars](https://img.shields.io/github/stars/moov-io/frbstatus)](https://github.com/moov-io/frbstatus)
 [![Ask DeepWiki](https://deepwiki.com/badge.svg)](https://deepwiki.com/moov-io/frbstatus)
 
@@ -154,6 +153,21 @@ Enable it with `systemctl enable --now frbstatus.timer`. A failed run shows in `
 
 ### Kubernetes CronJob
 
+This project does not publish a container image. Build an image from the Dockerfile in this repository. The Dockerfile builds a static binary. The build sets `CGO_ENABLED=0`. Push the image to your registry:
+
+```bash
+docker build -t YOUR_REGISTRY/frbstatus:VERSION .
+docker push YOUR_REGISTRY/frbstatus:VERSION
+```
+
+Create a Secret for the Slack webhook URL:
+
+```bash
+kubectl create secret generic frbstatus --from-literal=slack-webhook-url='https://hooks.slack.com/services/...'
+```
+
+Apply this CronJob. Set `image` to the image that you built and pushed.
+
 ```yaml
 apiVersion: batch/v1
 kind: CronJob
@@ -170,7 +184,10 @@ spec:
           restartPolicy: Never
           containers:
             - name: frbstatus
-              image: <an image that has the frbstatus binary>
+              # Build and push your image from the Dockerfile in this repository:
+              #   docker build -t YOUR_REGISTRY/frbstatus:VERSION .
+              #   docker push YOUR_REGISTRY/frbstatus:VERSION
+              image: YOUR_REGISTRY/frbstatus:VERSION
               args: ["-unhealthy"]
               env:
                 - name: SLACK_WEBHOOK_URL
@@ -180,11 +197,16 @@ spec:
                       key: slack-webhook-url
 ```
 
-The project does not publish a container image. Build an image that has the binary from a release.
-
 ### GitHub Actions
 
-This repository runs [notify.yml](.github/workflows/notify.yml) every 30 minutes. It is a working example. A failed run means the status page could not be read or Slack rejected a message.
+This repository runs [notify.yml](.github/workflows/notify.yml) every 30 minutes.
+
+To use this workflow:
+
+1. Fork this repository and enable GitHub Actions in the fork. Or, copy `.github/workflows/notify.yml` into your repository. The workflow runs `go run .`, which needs the source code of this project. In a copy, change `go run .` to `go run github.com/moov-io/frbstatus@VERSION`.
+2. In your repository, go to **Settings > Secrets and variables > Actions**. Add a repository secret named `SLACK_WEBHOOK_URL` with your Slack webhook URL.
+
+If the secret is empty, the workflow prints a warning and sends no alerts. A failed run means the status page could not be read or Slack rejected a message.
 
 ## Flags
 
@@ -221,7 +243,8 @@ Without `-exit-code`, unhealthy services do not change the exit code. A Slack er
 ]
 ```
 
-- `Name` and `Status` are the text from the status page. Status is `Normal Operations`, `Service Issue` or `Service Disruption`.
+- `Name` and `Status` are the text from the status page. The CLI prints the status text with no change.
+- The parser reads the `alt` text of the status icon. The live page uses these values: `Normal Operations`, `Service Issue/Industry Alert`, and `Service Disruption`. Older pages and the test files also use `Service Issue`. In the table, an unhealthy service also gets a warning symbol and a link.
 - `DetailURL` is the message page of the service. It is `https://www.frbservices.org/service-status/` when the service has no message page.
 - `OutletURL` is the outage page when the status page has an alert for the service. Otherwise it is the same as `DetailURL`.
 
