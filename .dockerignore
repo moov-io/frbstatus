@@ -1,0 +1,10 @@
+.git
+.github
+*.md
+LICENSE
+bin
+tmp
+**/*_test.go
+**/testdata
+**/.env
+**/.env.*

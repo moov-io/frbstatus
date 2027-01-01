@@ -27,6 +27,10 @@ jobs:
         persist-credentials: false
 
     - name: Run
-      run: go run .
+      run: |
+        if [ -z "$SLACK_WEBHOOK_URL" ]; then
+          echo "Warning: SLACK_WEBHOOK_URL is empty. The workflow sends no alerts."
+        fi
+        go run .
       env:
         SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}

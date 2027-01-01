@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode"
 
 	"golang.org/x/net/html"
 )
@@ -306,9 +307,13 @@ func ParseMessageDetail(htmlContent []byte) string {
 				first = false
 				return
 			}
-			text := strings.Join(strings.Fields(extractText(n)), " ")
-			if after, ok := strings.CutPrefix(text, "Last Updated:"); ok {
+			text := extractTextLines(n)
+			// Keep "Last Updated: ..." on one line. Preserve <br> line breaks
+			// in the rest of the message so phrases do not run together.
+			if after, ok := strings.CutPrefix(strings.Join(strings.Fields(text), " "), "Last Updated:"); ok {
 				text = "Last Updated: " + strings.TrimSpace(after)
+			} else {
+				text = collapseSpaceKeepNewlines(text)
 			}
 			if text != "" {
 				lines = append(lines, text)
@@ -359,12 +364,36 @@ func ParseOutageDetail(htmlContent []byte) string {
 	return strings.Join(details, "\n")
 }
 
+// extractText returns the text in n on one line. <br> tags become spaces, so
+// that words on each side of a break do not run together.
 func extractText(n *html.Node) string {
+	return walkText(n, " ", false)
+}
+
+// extractTextLines returns the text in n. <br> tags become newlines. Other
+// whitespace in the HTML source, including newlines, becomes spaces.
+func extractTextLines(n *html.Node) string {
+	return walkText(n, "\n", true)
+}
+
+func walkText(n *html.Node, br string, normalizeSpace bool) string {
 	var buf strings.Builder
 	var f func(*html.Node)
 	f = func(n *html.Node) {
 		if n.Type == html.TextNode {
-			buf.WriteString(n.Data)
+			if normalizeSpace {
+				buf.WriteString(strings.Map(func(r rune) rune {
+					if unicode.IsSpace(r) {
+						return ' '
+					}
+					return r
+				}, n.Data))
+			} else {
+				buf.WriteString(n.Data)
+			}
+		}
+		if n.Type == html.ElementNode && n.Data == "br" {
+			buf.WriteString(br)
 		}
 		for c := n.FirstChild; c != nil; c = c.NextSibling {
 			f(c)
@@ -372,6 +401,16 @@ func extractText(n *html.Node) string {
 	}
 	f(n)
 	return strings.TrimSpace(buf.String())
+}
+
+// collapseSpaceKeepNewlines joins whitespace on each line and keeps the
+// newlines that extractTextLines made from <br> tags.
+func collapseSpaceKeepNewlines(s string) string {
+	parts := strings.Split(s, "\n")
+	for i, part := range parts {
+		parts[i] = strings.Join(strings.Fields(part), " ")
+	}
+	return strings.TrimSpace(strings.Join(parts, "\n"))
 }
 
 // IsUnhealthy reports if a status is a service issue or a service disruption.
